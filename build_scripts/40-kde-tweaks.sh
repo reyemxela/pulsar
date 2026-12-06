@@ -59,10 +59,18 @@ if [[ -e /usr/bin/alacritty ]]; then
   ln -s /usr/share/applications/Alacritty-distrobox.desktop /usr/share/kglobalaccel/Alacritty-distrobox.desktop
 fi
 
+# wallpaper stuff
 rm -f /usr/share/backgrounds/default{,-dark}.jxl
 rm -f /usr/share/backgrounds/default.xml
 
 ln -sf /usr/share/wallpapers/Pulsar.jpg /usr/share/backgrounds/default.jxl
 ln -sf /usr/share/wallpapers/Pulsar.jpg /usr/share/backgrounds/default-dark.jxl
 
+# lockscreen wallpaper
+sed -i 's/convergence.jxl/Pulsar.jpg/g' /etc/xdg/kscreenlockerrc
+
+# default panel icons
 rm -f /usr/share/plasma/shells/org.kde.plasma.desktop/contents/updates/bazzite-pins.js
+sed -i \
+    '$r /usr/share/plasma/shells/org.kde.plasma.desktop/contents/updates/pulsar-pins.js' \
+    /usr/share/plasma/layout-templates/org.kde.plasma.desktop.defaultPanel/contents/layout.js
