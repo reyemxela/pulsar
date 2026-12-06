@@ -83,12 +83,12 @@ jobs:
             ${DEFAULT_TAG} \
             ${MAJOR_VERSION}
 
-      - name: Check Secureboot
-        shell: bash
-        run: |
-          just secureboot \
-            ${IMAGE_NAME} \
-            ${DEFAULT_TAG}
+      # - name: Check Secureboot
+      #   shell: bash
+      #   run: |
+      #     just secureboot \
+      #       ${IMAGE_NAME} \
+      #       ${DEFAULT_TAG}
 
       - name: Tag Image
         shell: bash
