@@ -12,14 +12,6 @@ on:
     paths-ignore:
       - '**/README.md'
   workflow_dispatch:
-    inputs:
-      # Run with this periodically to analyze the image again
-      # As package drift will make the plan eventually non-ideal
-      # (existing users will have to redownload most of the image)
-      fresh-rechunk:
-        description: 'Clear rechunk history'
-        type: boolean
-        default: false
 
 env:
   IMAGE_REGISTRY: "ghcr.io/${{ github.repository_owner }}"
@@ -31,7 +23,7 @@ concurrency:
 jobs:
   push-ghcr:
     name: Build and push image
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
 
     permissions:
       contents: read
@@ -40,30 +32,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image_name: [pulsar, pulsar-cli]
-        major_version: [44]
-        include:
-          - image_name: pulsar-deck
-            major_version: 43
+        image_name: [pulsar, pulsar-cli, pulsar-deck]
+        major_version: [45]
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         
-      # mount /mnt as /var/lib/containers
-      - name: Mount BTRFS for podman storage
-        id: container-storage-action
-        uses: ublue-os/container-storage-action@dc1f4c8f17b672069e921f001132f7cf98a423a6
-        continue-on-error: true
-        with:
-          target-dir: /var/lib/containers
-          mount-opts: compress-force=zstd:2
-          loopback-free: '1'
+      - name: Maximize build space
+        uses: ublue-os/remove-unwanted-software@695eb75bc387dbcd9685a8e72d23439d8686cba6
 
-      - name: Install Just
-        run: |
-          /home/linuxbrew/.linuxbrew/bin/brew install just
-          echo "/home/linuxbrew/.linuxbrew/bin" >> $GITHUB_PATH
+      - name: Install just
+        uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 #v4.0.0
 
       # this first run of `just` helps makes sure /run/user/(uid)/just is created.
       # if the first run is a `sudo just`, permissions get dumb.
@@ -77,86 +57,87 @@ jobs:
         run: |
           IMAGE_NAME="${{ matrix.image_name }}"
           MAJOR_VERSION="${{ matrix.major_version }}"
-          FRESH_RECHUNK="${{ github.event.inputs.fresh-rechunk }}"
           DEFAULT_TAG="${{ github.ref_name == 'main' && 'stable' || 'testing' }}"
           ALIAS_TAGS="$(just get-tags ${DEFAULT_TAG} ${MAJOR_VERSION})"
 
           echo "IMAGE_NAME=${IMAGE_NAME}" >> $GITHUB_ENV
           echo "MAJOR_VERSION=${MAJOR_VERSION}" >> $GITHUB_ENV
-          echo "FRESH_RECHUNK=${FRESH_RECHUNK}" >> $GITHUB_ENV
           echo "DEFAULT_TAG=${DEFAULT_TAG}" >> $GITHUB_ENV
           echo "ALIAS_TAGS=${ALIAS_TAGS}" >> $GITHUB_ENV
-          
+
+          echo "IMAGE_REGISTRY=${IMAGE_REGISTRY,,}" >> $GITHUB_ENV
 
       - name: Build Image
         shell: bash
         run: |
-          sudo -E $(command -v just) build ${{ env.IMAGE_NAME }} ${{ env.MAJOR_VERSION }} ${{ env.DEFAULT_TAG }}
+          just build \
+            ${IMAGE_NAME} \
+            ${DEFAULT_TAG} \
+            ${MAJOR_VERSION}
 
       - name: Rechunk Image
         shell: bash
         run: |
-          sudo -E $(command -v just) rechunk ${{ env.IMAGE_NAME }} ${{ env.MAJOR_VERSION }} ${{ env.DEFAULT_TAG }} ${{ env.FRESH_RECHUNK }}
+          just rechunk \
+            ${IMAGE_NAME} \
+            ${DEFAULT_TAG} \
+            ${MAJOR_VERSION}
 
       - name: Check Secureboot
         shell: bash
         run: |
-          sudo -E $(command -v just) secureboot ${{ env.IMAGE_NAME }} ${{ env.DEFAULT_TAG }}
+          just secureboot \
+            ${IMAGE_NAME} \
+            ${DEFAULT_TAG}
 
       - name: Tag Image
         shell: bash
         run: |
-          sudo -E $(command -v just) tag-image ${{ env.IMAGE_NAME }} ${{ env.MAJOR_VERSION }} ${{ env.DEFAULT_TAG }}
-
-      - name: Lowercase Registry
-        env:
-          IMAGE_REGISTRY: ${{ env.IMAGE_REGISTRY }}
-        run: |
-          echo "LOWERCASE_REGISTRY=${IMAGE_REGISTRY,,}" >> $GITHUB_ENV
+          just tag-image \
+            ${IMAGE_NAME} \
+            ${DEFAULT_TAG} \
+            ${MAJOR_VERSION}
 
       - name: Login to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         if: github.event_name != 'pull_request'
-        run: |
-          echo ${{ secrets.GITHUB_TOKEN }} | podman login ghcr.io -u ${{ github.actor }} --password-stdin
-          echo ${{ secrets.GITHUB_TOKEN }} | docker login ghcr.io -u ${{ github.actor }} --password-stdin
-
-      - name: Push to GHCR
-        id: push
-        if: github.event_name != 'pull_request'
-        uses: nick-fields/retry@v4.0.0
-        env:
-          IMAGE_NAME: ${{ env.IMAGE_NAME }}
-          LOWERCASE: ${{ env.LOWERCASE_REGISTRY }}
-          DEFAULT_TAG: ${{ env.DEFAULT_TAG }}
-          ALIAS_TAGS: ${{ env.ALIAS_TAGS }}
         with:
-          max_attempts: 3
-          retry_wait_seconds: 15
-          timeout_minutes: 10
-          command: |
-            set -euox pipefail
-            for tag in ${ALIAS_TAGS}; do
-              sudo -E podman push --compression-format=zstd --compression-level=3 ${IMAGE_NAME}:${tag} ${LOWERCASE}/${IMAGE_NAME}:${tag}
-            done
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
-            digest=$(skopeo inspect docker://${LOWERCASE}/${IMAGE_NAME}:${DEFAULT_TAG} --format '{{.Digest}}')
+      - name: Push To GHCR
+        if: github.event_name != 'pull_request'
+        id: push-image
+        run: |
+          set -euox pipefail
+          for tag in ${ALIAS_TAGS}; do
+            podman push --digestfile=/tmp/digestfile ${IMAGE_NAME}:${tag} ${IMAGE_REGISTRY}/${IMAGE_NAME}:${tag}
+          done
 
-            echo "digest=${digest}" >> $GITHUB_OUTPUT
+          digest=$(< /tmp/digestfile)
+
+          echo "digest=${digest}" >> $GITHUB_OUTPUT
 
       - name: Install Cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         if: github.event_name != 'pull_request'
-        uses: sigstore/cosign-installer@v4.1.0
+        with:
+          # be careful when upgrading major versions
+          cosign-release: 'v3.1.5'
 
       - name: Sign container image
+        id: sign-image
         if: github.event_name != 'pull_request'
         env:
-          TAGS: ${{ steps.push.outputs.digest }}
           COSIGN_EXPERIMENTAL: false
           COSIGN_PRIVATE_KEY: ${{ secrets.SIGNING_SECRET }}
-          LOWERCASE: ${{ env.LOWERCASE_REGISTRY }}
-          IMAGE_NAME: ${{ env.IMAGE_NAME }}
+          DIGEST: ${{ steps.push-image.outputs.digest }}
         run: |
-          cosign sign -y --key env://COSIGN_PRIVATE_KEY ${LOWERCASE}/${IMAGE_NAME}@${TAGS}
+          # https://github.com/containers/container-libs/issues/388
+          # https://github.com/coreos/rpm-ostree/issues/5509
+          # use old bundle format, so we can use newer cosign 3.X.X instead of 2.X.X
+          cosign sign -y --new-bundle-format=false --use-signing-config=false --key env://COSIGN_PRIVATE_KEY ${IMAGE_REGISTRY}/${IMAGE_NAME}@${DIGEST}
 
   workflow-keepalive:
     if: github.event_name == 'schedule'
